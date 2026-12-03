@@ -22,7 +22,7 @@ Since the original project, the fork has added:
 
 - The bundled spec rebuilt for gNMI ``0.10.0`` (release 0.9.0), with ``scripts/regen_protos.sh`` to regenerate it from any ``openconfig/gnmi`` release.
 - The `Commit Confirmed Extension <https://github.com/openconfig/reference/blob/master/rpc/gnmi/gnmi-commit-confirmed.md>`_ for ``set()`` (release 0.9.0).
-- ``union_replace`` for ``set()`` (unreleased, 0.10.0), the gNMI ``0.10.0`` operation that replaces the union of several paths in one transaction.
+- ``union_replace`` for ``set()`` (release 0.10.0), the gNMI ``0.10.0`` operation that replaces the union of several paths in one transaction.
 - A test suite that runs without a network device, against an in-process gNMI target, in CI on every supported Python version.
 
 The Dev Log below has the details of each release.
@@ -30,31 +30,48 @@ The Dev Log below has the details of each release.
 Installation
 ------------
 
-The fork is not on PyPI; the ``pygnmi`` package there is the original project. Install the fork from GitHub, pinned to a release tag:
+The fork is published on PyPI as ``pygnmi-ng``. The ``pygnmi`` package there is the original project.
 
 .. code-block:: bash
 
-  pip install "pygnmi @ git+https://github.com/jpcuckovi/pygnmi@v0.9.0"
+  pip install pygnmi-ng
 
-The import name is unchanged, so existing code works as before:
+To install from GitHub instead, pin a release tag:
+
+.. code-block:: bash
+
+  pip install "pygnmi-ng @ git+https://github.com/jpcuckovi/pygnmi@v0.10.0"
+
+Only the distribution name differs. The import name is ``pygnmi``, so existing code works unchanged:
 
 .. code-block:: python3
 
   from pygnmi.client import gNMIclient
 
-Installing the fork replaces the original ``pygnmi`` package if it is already installed.
+Both distributions install the same ``pygnmi`` import package, so remove the original before installing the fork:
+
+.. code-block:: bash
+
+  pip uninstall pygnmi
+
+Requirements
+------------
+
+- Python 3.10 or later
+- ``grpcio>=1.84.0``
+- ``protobuf>=7.35.1,<8``
 
 Status
 ------
 
-The latest release is 0.9.0. The ``master`` branch holds 0.10.0, which is not released yet. Its distribution name is ``pygnmi-ng``, so installing ``master`` from GitHub needs ``"pygnmi-ng @ git+https://github.com/jpcuckovi/pygnmi"``.
+The latest release is 0.10.0. The ``master`` branch holds the next release while it is in development.
 
 Tested Network Operating Systems (NOS)
 --------------------------------------
 
 The fork has been validated against:
 
-- Arista cEOS 4.36.2F (``master``, 0.10.0): 35 of the 38 device tests pass, including union_replace, commit confirmed (confirm, rollback on timeout, cancel), leaf-list decoding, TLS with certificate download, and plaintext channels. The three failures are the target's, not the client's: two tests use a YANG module name as the path origin (``openconfig-interfaces:...``), which this EOS release rejects in favour of ``openconfig:``, and one reads ``Management1``, which cEOS names ``Management0``. ``test_08`` (cipher change) was written for Nokia SR OS and does not exercise anything on EOS.
+- Arista cEOS 4.36.2F (release 0.10.0): 35 of the 38 device tests pass, including union_replace, commit confirmed (confirm, rollback on timeout, cancel), leaf-list decoding, TLS with certificate download, and plaintext channels. The three failures are the target's, not the client's: two tests use a YANG module name as the path origin (``openconfig-interfaces:...``), which this EOS release rejects in favour of ``openconfig:``, and one reads ``Management1``, which cEOS names ``Management0``. ``test_08`` (cipher change) was written for Nokia SR OS and does not exercise anything on EOS.
 - Nokia SR Linux 26.7.2 (release 0.9.0, including commit confirmed)
 
 The original project reported testing on Arista EOS, Nokia SR OS, Cisco IOS XR, Juniper JUNOS, Nokia SR Linux and Cisco NX-OS, with Broadcom SONiC in progress. Those results predate the fork and have not been repeated with it.
@@ -78,10 +95,72 @@ Sample code example:
 
 Also integration with Nornir is supported (`refer to examples <examples/nornir>`_).
 
+Set
+---
+
+``set()`` changes configuration on the target. Every argument is optional, and one request can carry several operations:
+
+.. code-block:: python3
+
+  result = gc.set(
+      delete=["openconfig:interfaces/interface[name=Loopback52]"],
+      update=[("openconfig:interfaces/interface[name=Loopback51]/config", {"description": "edge"})],
+      encoding="json_ietf",
+  )
+
+=================  ================  ==========================================================================
+Argument           Type              Meaning
+=================  ================  ==========================================================================
+``delete``         list of str       Paths to delete.
+``replace``        list of tuples    ``(path, value)`` pairs. Each value replaces what the target holds at
+                                     its path.
+``update``         list of tuples    ``(path, value)`` pairs. Each value is merged into what the target holds
+                                     at its path.
+``union_replace``  list of tuples    ``(path, value)`` pairs. The target replaces the union of all the paths
+                                     in one transaction. See `Union replace`_.
+``encoding``       str               ``json``, ``json_ietf``, ``bytes``, ``proto`` or ``ascii``. Applies to
+                                     every value in the request. Defaults to the encoding picked from the
+                                     target's capabilities at connect time.
+``prefix``         str               Path prepended to every path in the request.
+``target``         str               Target name carried in the prefix, for a request that passes through a
+                                     gNMI proxy or collector.
+``extension``      dict              One gNMI extension: ``commit`` (see `Commit confirmed`_) or
+                                     ``master_arbitration``.
+=================  ================  ==========================================================================
+
+The result reports each operation the target applied. ``op`` is ``DELETE``, ``REPLACE``, ``UPDATE`` or ``UNION_REPLACE``:
+
+.. code-block:: python3
+
+  {
+      "timestamp": 1764720000000000000,
+      "prefix": None,
+      "target": None,
+      "response": [{"path": "interfaces/interface[name=Loopback51]/config", "op": "UPDATE"}],
+  }
+
+A gRPC failure raises ``gNMIException``, with the gRPC error in its ``orig_exc`` attribute.
+
+Master arbitration is passed as ``extension={"master_arbitration": {"election_id": {"high": 0, "low": 1}, "role": {"id": "primary"}}}``. The ``role`` is optional.
+
+Set with retry
+~~~~~~~~~~~~~~
+
+``set_with_retry()`` takes the same arguments as ``set()``, plus ``retry_delay`` in seconds (default ``3``). When the target answers ``FAILED_PRECONDITION``, which happens during startup or under lock contention, it waits for the delay and sends the same request once more. Any other error, or a second failure, is raised.
+
+.. code-block:: python3
+
+  gc.set_with_retry(
+      update=[("config", {"description": "edge"})],
+      prefix="/interfaces/interface[name=Loopback51]",
+      extension={"commit": {"id": "change-42", "commit": {"rollback_duration": 300}}},
+      retry_delay=5,
+  )
+
 Commit confirmed
 ----------------
 
-``set()`` takes the `Commit Confirmed Extension <https://github.com/openconfig/reference/blob/master/rpc/gnmi/gnmi-commit-confirmed.md>`_ as ``extension={"commit": {...}}``, with an ``id`` and exactly one action. The target rolls the change back unless it is confirmed within the rollback duration:
+``set()`` and ``set_with_retry()`` take the `Commit Confirmed Extension <https://github.com/openconfig/reference/blob/master/rpc/gnmi/gnmi-commit-confirmed.md>`_ as ``extension={"commit": {...}}``, with an ``id`` and exactly one action. The target rolls the change back unless it is confirmed within the rollback duration:
 
 .. code-block:: python3
 
@@ -92,19 +171,104 @@ Commit confirmed
 
   gc.set(extension={"commit": {"id": "change-42", "confirm": {}}})
 
-``cancel`` rolls the change back at once, and ``set_rollback_duration`` changes the duration of a pending commit. The rollback duration is seconds as ``int`` or ``float``, or a ``datetime.timedelta``.
+=========================  ========================================  ==================================================
+Action                     Value                                     Effect
+=========================  ========================================  ==================================================
+``commit``                 ``{"rollback_duration": 300}`` or ``{}``  Starts a commit, sent together with the change.
+                                                                     Without a duration the target applies its default.
+``confirm``                ``{}``                                    Keeps the change and ends the rollback timer.
+``cancel``                 ``{}``                                    Rolls the change back at once.
+``set_rollback_duration``  ``{"rollback_duration": 600}``            Changes the duration of the pending commit. The
+                                                                     duration is required.
+=========================  ========================================  ==================================================
+
+``confirm``, ``cancel`` and ``set_rollback_duration`` are sent in a ``set()`` that carries no changes, with the ``id`` of the pending commit. The rollback duration is seconds as ``int`` or ``float``, or a ``datetime.timedelta``.
+
+A missing ``id``, or anything other than exactly one action, raises ``ValueError`` before a request is sent. So does combining ``commit`` with another extension in the same dict.
 
 Union replace
 -------------
 
-``union_replace`` (unreleased, 0.10.0) takes the same list of tuples as ``replace``. It is meant to carry a device's complete configuration, and a target may replace everything it holds with exactly what is sent. On Arista EOS, which needs ``operation set namespace`` under ``management api gnmi`` before it accepts union_replace, a fragment removes the rest of the configuration, users and gNMI transports included. Send the whole configuration, for example the running config through the CLI origin with the intended change applied:
+``union_replace`` takes the same list of tuples as ``replace``. It is meant to carry a device's complete configuration, and a target may replace everything it holds with exactly what is sent. On Arista EOS, which needs ``operation set namespace`` under ``management api gnmi`` before it accepts union_replace, a fragment removes the rest of the configuration, users and gNMI transports included. Send the whole configuration, for example the running config through the CLI origin with the intended change applied:
 
 .. code-block:: python3
 
   running = gc.get(path=["cli:show running-config"], encoding="ascii")["notification"][0]["update"][0]["val"]
+  updated_config = running.replace("hostname leaf1", "hostname leaf1-new")
   gc.set(union_replace=[("cli://", updated_config)], encoding="ascii")
 
-``set()`` applies one encoding to every value in a request, so a single union_replace cannot yet mix OpenConfig JSON and CLI text.
+``set()`` applies one encoding to every value in a request, so a single union_replace cannot mix OpenConfig JSON and CLI text.
+
+Leaf-list values
+----------------
+
+``get()`` and telemetry return a leaf-list (``leaflist_val``) as a list of its decoded elements, for example ``["a.example", "b.example"]``. A leaf-list whose elements are all JSON objects is returned as those objects merged into one dict.
+
+Subscribe
+---------
+
+``subscribe2()`` returns an iterator of parsed telemetry messages. The ``mode`` of the request selects ``stream``, ``once`` or ``poll``:
+
+.. code-block:: python3
+
+  subscribe = {
+      "subscription": [
+          {
+              "path": "openconfig:interfaces/interface[name=Ethernet1]/state/counters",
+              "mode": "sample",
+              "sample_interval": 10000000000,
+          },
+      ],
+      "mode": "stream",
+      "encoding": "json",
+  }
+
+  for message in gc.subscribe2(subscribe=subscribe):
+      print(message)
+
+gNMI aliases are not part of the gNMI ``0.10.0`` specification. ``"use_aliases": True`` in the request raises ``ValueError``, ``"use_aliases": False`` is ignored with a ``DeprecationWarning``, and the ``alias`` key of a notification is always ``None``.
+
+The lower-level ``subscribe()`` returns the raw gRPC stream, whose messages are decoded with ``telemetryParser()``. Its arguments:
+
+=============  =====  ==================================================================================
+Argument       Type   Meaning
+=============  =====  ==================================================================================
+``subscribe``  dict   The request, in the format above. Exactly one of ``subscribe`` and ``poll`` is
+                      given. Passing both, or neither, raises ``gNMIException``.
+``poll``       bool   ``True`` sends a poll trigger. A non-boolean value raises ``ValueError``.
+``timeout``    float  Deadline for the whole stream in seconds. The default, ``0.0``, means no deadline.
+``aliases``    list   Not supported: any value raises ``ValueError``.
+=============  =====  ==================================================================================
+
+Logging
+-------
+
+The library logs through the ``pygnmi.client`` logger and prints nothing on its own. The application decides where the records go:
+
+.. code-block:: python3
+
+  import logging
+
+  logging.basicConfig(level=logging.INFO)
+
+To change the level of the library alone, use ``logging.getLogger("pygnmi.client").setLevel(logging.WARNING)``. ``pygnmicli`` configures logging itself.
+
+Command line
+------------
+
+The package installs ``pygnmicli``. The ``-o`` argument selects the operation: ``capabilities``, ``get``, ``set-update``, ``set-replace``, ``set-union_replace``, ``set-delete``, ``subscribe-stream``, ``subscribe-poll``, ``subscribe-once`` or ``subscribe2``.
+
+.. code-block:: bash
+
+  pygnmicli -t 192.0.2.1:6030 -u admin -p admin -i -o get -x "openconfig:interfaces"
+
+The update, replace and union_replace operations take exactly one path with ``-x`` and a JSON file with ``-f``, whose content is the value for that path:
+
+.. code-block:: bash
+
+  pygnmicli -t 192.0.2.1:6030 -u admin -p admin -i -o set-union_replace -x "openconfig:/" -f config.json
+
+``pygnmicli --help`` lists every argument.
 
 Video tutorial
 --------------
@@ -145,7 +309,7 @@ Contributors
 Dev Log
 =======
 
-Release **0.10.0** (unreleased, on ``master``; validated against Arista cEOS 4.36.2F):
+Release **0.10.0** (validated against Arista cEOS 4.36.2F):
 
 - Packaging moved from ``setup.py`` to ``pyproject.toml``, and the distribution is renamed ``pygnmi-ng`` to tell it apart from the original project. The import name is still ``pygnmi``.
 - Added ``union_replace`` to ``set()`` and ``set_with_retry()``, with the same list-of-tuples format as ``replace``, and ``set-union_replace`` to ``pygnmicli``. A ``SetResponse`` operation of ``UNION_REPLACE`` is now reported as such instead of ``UNDEFINED``.
